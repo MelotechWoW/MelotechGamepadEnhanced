@@ -1,0 +1,8 @@
+## Interface: 16001
+## Title: Melotech: Gamepad Enhanced
+## Author: Melotech
+## Version: 0.1.0
+## SavedVariables: MelotechGamepadEnhancedDB
+## IconTexture: Interface\AddOns\MelotechGamepadEnhanced\MelotechSmall.tga
+
+MelotechGamepadEnhanced.lua
