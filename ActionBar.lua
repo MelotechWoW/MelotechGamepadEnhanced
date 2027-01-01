@@ -189,6 +189,35 @@ local function park(slot, button, page)
     button:SetParent(holder)
 end
 
+-- Blizzard rewrites the secure anchor on press and release. Let the client
+-- constrain that fallback from below and, for a centered button, from its
+-- native side. Leave room above for the radial menu. Never edit anchorInfo.
+local function bounds(button)
+    return button:IsClampedToScreen(), button:GetClampRectInsets()
+end
+
+local function setBounds(button, enabled, ...)
+    button:SetClampRectInsets(...)
+    button:SetClampedToScreen(enabled)
+end
+
+local function constrain(slot, button)
+    if button:IsClampedToScreen() then return end
+    local x, y, width = button:GetRect()
+    if not x or not y or y <= 0 then return end
+    local left, right = 0, 0
+    if slot.x == 0 then
+        if slot.sign < 0 then
+            left = -x
+        else
+            right = UIParent:GetWidth() * UIParent:GetEffectiveScale() / button:GetEffectiveScale() - x - width
+        end
+    end
+    local before = {bounds(button)}
+    setBounds(button, true, left, right, 0, -y)
+    positions[#positions + 1] = {button, bounds, setBounds, before, {bounds(button)}}
+end
+
 local function place(slot, button, page, state)
     if button:IsPopupOpen() or button:GetParent() ~= page then return end
     local target = page.TopCenteredAnchor
@@ -196,6 +225,7 @@ local function place(slot, button, page, state)
     local y = state == "PUSHED" and slot.y - 2 or slot.y
     if not slot.point then
         slot.point = center(button, target, slot.x, y, positions)
+        constrain(slot, button)
     else
         button:ClearAllPoints()
         button:SetPoint("CENTER", target, "CENTER", slot.x, y)
@@ -242,9 +272,23 @@ local function watchShortcut(slot, button)
     watched[button] = true
 end
 
+local function compactChanged(page)
+    if layingOut or not active or not GamepadMainActionBarFrame or GamepadMainActionBarFrame.PageUnit ~= page then return end
+    if InCombatLockdown() then
+        needsLayout = true
+        events:RegisterEvent("PLAYER_REGEN_ENABLED")
+    else
+        layoutShortcuts(page)
+    end
+end
+
 layoutShortcuts = function(page)
     layingOut = true
     undo(positions)
+    if active and page and page.RefreshCompactLayout and not watched[page] then
+        hooksecurefunc(page, "RefreshCompactLayout", compactChanged)
+        watched[page] = true
+    end
     leftShown = page and page.LeftClassAction and page.LeftClassAction:IsShown()
     rightShown = page and page.RightClassAction and page.RightClassAction:IsShown()
     for _, slot in ipairs(slots) do
@@ -364,6 +408,7 @@ local function refresh(_, event, addon)
     local right = settings.enabled and settings.hideRightClassAction
     local manage = #slots > 0 and (clean or left or right)
     local hints = settings.enabled and settings.quietHints
+    if event == "UI_SCALE_CHANGED" or event == "DISPLAY_SIZE_CHANGED" then needsLayout = true end
     if world then needsLayout, needsBars = true, true end
     if InCombatLockdown() then
         events:RegisterEvent("PLAYER_REGEN_ENABLED")
@@ -373,13 +418,20 @@ local function refresh(_, event, addon)
     local bar = GamepadMainActionBarFrame
     local page = bar and bar.PageUnit
     local centerEnabled = clean and manage and settings.centerSingleClassAction
-    local layout = centerEnabled ~= centerSingle or needsLayout or manage ~= manageShortcuts or left ~= hideLeft or right ~= hideRight
+    local layout = (manage and active ~= clean) or centerEnabled ~= centerSingle or needsLayout or manage ~= manageShortcuts or left ~= hideLeft or right ~= hideRight
     local bars = needsBars or active ~= clean
     local updateHints = hints ~= quiet or (hints and event)
     centerSingle = centerEnabled
     active, manageShortcuts, hideLeft, hideRight, quiet = clean, manage, left, right, hints
     needsLayout, needsBars = false, false
     if layout then layoutShortcuts(page) end
+    if active and manage then
+        events:RegisterEvent("UI_SCALE_CHANGED")
+        events:RegisterEvent("DISPLAY_SIZE_CHANGED")
+    else
+        events:UnregisterEvent("UI_SCALE_CHANGED")
+        events:UnregisterEvent("DISPLAY_SIZE_CHANGED")
+    end
     if bars then refreshBars(page, bar) end
     if updateHints then refreshHints(page) end
     if active or manageShortcuts or quiet then

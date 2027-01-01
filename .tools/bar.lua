@@ -9,14 +9,14 @@ return function(loader, guard, benchmark)
             handler = fn
         end,
     }, guard)
-    local ui = {}
+    local ui = {GetWidth = function() return 1600 end, GetEffectiveScale = function() return .75 end}
     local writes = 0
     local function texture()
         return {
             alpha = 1, color = {1, 1, 1}, size = {32, 32},
             points = {{"TOP", loader, "TOP", 2, 3}, {"BOTTOM", loader, "BOTTOM", 0, 0}},
             GetNumPoints = function(t) return #t.points end,
-            GetPoint = function(t, i) return unpack(t.points[i]) end,
+            GetPoint = function(t, i) return unpack(t.points[i or 1]) end,
             ClearAllPoints = function(t) assert(not locked) t.points = {} end,
             SetPoint = function(t, ...) t.points[#t.points + 1] = {...} end,
             GetSize = function(t) return unpack(t.size) end,
@@ -50,8 +50,21 @@ return function(loader, guard, benchmark)
     end
     local shortcut = page.LeftClassAction
     page.BottomCenteredAnchor = {}
+    function page:RefreshCompactLayout(compact) self.compact = compact end
     local function setup(shortcut, prompt, x)
-        shortcut.anchorInfo = {x = x}
+        -- Secure click handling reads these fields. Reject replacement and in-place edits.
+        local function denyAnchorWrite() error("native class anchor modified") end
+        local nativeAnchor = setmetatable({}, {
+            __index = {relativeTo = page.BottomCenteredAnchor, x = x, y = -50},
+            __newindex = denyAnchorWrite,
+        })
+        setmetatable(shortcut, {
+            __index = {anchorInfo = nativeAnchor},
+            __newindex = function(t, key, value)
+                if key == "anchorInfo" then denyAnchorWrite() end
+                rawset(t, key, value)
+            end,
+        })
         shortcut.points = {{"CENTER", page.BottomCenteredAnchor, "CENTER", x, -50}}
         prompt.points = {{"CENTER", page.BottomCenteredAnchor, "CENTER", x, -80}}
         shortcut.Arrow = texture()
@@ -60,6 +73,22 @@ return function(loader, guard, benchmark)
         shortcut.shown = true
         shortcut.known = true
         shortcut.parent = page
+        local clamped, insets = false, {0, 0, 0, 0}
+        function shortcut:GetEffectiveScale() return 1 end
+        function shortcut:IsClampedToScreen() return clamped end
+        function shortcut:GetClampRectInsets() return unpack(insets) end
+        function shortcut:SetClampedToScreen(v) assert(not locked) clamped = v end
+        function shortcut:SetClampRectInsets(...) assert(not locked) insets = {...} end
+        function shortcut:GetRect()
+            local _, anchor, _, dx, dy = self:GetPoint()
+            local x = 600 + dx - 19
+            local y = (anchor == page.TopCenteredAnchor and not page.compact and 200 or anchor == page and 450 or 84) + dy - 19
+            if clamped then
+                x = math.min(1200 - 38 - insets[2], math.max(-insets[1], x))
+                y = math.max(-insets[4], y)
+            end
+            return x, y, 38, 38
+        end
         function shortcut:GetParent() return self.parent end
         function shortcut:IsShown() return self.shown end
         local handlers = {}
@@ -87,9 +116,13 @@ return function(loader, guard, benchmark)
             self.shown = self.known
             prompt.shown = self:IsVisible()
         end
-        function shortcut:ApplyExtraButtonStylesForState()
-            self:ClearAllPoints()
-            self:SetPoint("CENTER", self.open and page or page.BottomCenteredAnchor, "CENTER", x, -50)
+        function shortcut:ApplyExtraButtonStylesForState(state)
+            -- Native code can redraw a protected button during lockdown.
+            -- Keep the mock's combat assertions on addon positioning methods.
+            local info = self.anchorInfo
+            local target, dx, dy = info.relativeTo, info.x, info.y
+            if self.open then target, dx, dy = page, 0, 0 end
+            self.points = {{"CENTER", target, "CENTER", dx, dy - (state == "PUSHED" and 2 or 0)}}
         end
     end
     page.RightClassAction, page.RightInputPrompt = texture(), texture()
@@ -104,6 +137,13 @@ return function(loader, guard, benchmark)
     local targeting = {raidTargetingFooter = {inputLegend = legend}}
     function targeting:UpdateVisibility(parent) legend.parent = parent end
     local function hook(target, method, fn)
+        if target == page then
+            assert(method == "RefreshCompactLayout" and not hooked[target])
+            hooked[target] = true
+            local original = target[method]
+            target[method] = function(self, compact) original(self, compact) fn(self) end
+            return
+        end
         if target == targeting then
             assert(method == "UpdateVisibility" and not hooked[target])
             hooked[target] = true
