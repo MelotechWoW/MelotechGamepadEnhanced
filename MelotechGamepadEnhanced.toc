@@ -5,4 +5,5 @@
 ## SavedVariables: MelotechGamepadEnhancedDB
 ## IconTexture: Interface\AddOns\MelotechGamepadEnhanced\MelotechSmall.tga
 
+ActionBar.lua
 MelotechGamepadEnhanced.lua
