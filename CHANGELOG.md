@@ -10,3 +10,4 @@
 - Added Quiet Gamepad Button Hints to hide extra action-bar and party targeting legends.
 - Preserved the native shoulder button backgrounds and targeting icon sizes when turning off Clean Action Bars or disabling the addon.
 - Kept the hidden form shortcut inactive across spell updates, improved placement restoration and deferred hint changes during combat.
+- Added Smart Navigation Cursor Size under Core Enhancements.

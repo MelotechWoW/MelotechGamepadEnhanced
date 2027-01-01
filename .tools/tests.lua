@@ -24,7 +24,7 @@ local function simulate(saved, probe, class, benchmark)
             focus = "addon"
         end,
         RegisterEvent = function(_, id)
-            assert(not event and id == "ADDON_LOADED")
+            assert(not event and (id == "ADDON_LOADED" or id == "PLAYER_REGEN_ENABLED"))
             event = id
         end,
         UnregisterEvent = function(_, id)
@@ -32,7 +32,7 @@ local function simulate(saved, probe, class, benchmark)
             event = nil
         end,
         SetScript = function(_, id, fn)
-            assert(id == "OnEvent" and not callback)
+            assert(id == "OnEvent" and (not callback or not event))
             callback = fn
         end,
     }, guard)
@@ -43,28 +43,48 @@ local function simulate(saved, probe, class, benchmark)
     local hideBox, readHide, writeHide = {}
     local sub, cleanBox, readClean, writeClean = {}, {}
     local category, checkbox = setmetatable({}, guard), {}
-    local openPage, opens = nil, 0
+    local core, slider, readSize, writeSize, openCore = {}, {}
+    function core:GetID() return 43 end
+    local openPage, opens, coreOpens = nil, 0, 0
     function sub:GetID() return 42 end
     local function navigate(id)
+        if id == 43 then coreOpens = coreOpens + 1 return end
         assert(id == 42)
         opens = opens + 1
     end
     local settings = setmetatable({
-        VarType = {Boolean = "boolean"},
+        VarType = {Boolean = "boolean", Number = "number"},
+        CreateSliderOptions = function(low, high, step)
+            assert(low == 40 and high == 100 and step == 1)
+            return {SetLabelFormatter = function(t, side, fn)
+                assert(side == "right")
+                t.format = fn
+            end}
+        end,
+        CreateSlider = function(page, setting, options, tip)
+            assert(page == core and setting == slider and options.format(51) == "51%" and tip:find("yellow arrow"))
+        end,
         RegisterVerticalLayoutCategory = function(title)
             assert(title == "Melotech Gamepad Enhanced" and not registered)
             return category
         end,
         RegisterVerticalLayoutSubcategory = function(root, title)
+            if root == category and title == "Core Enhancements" then return core end
             assert(root == category and title == "Gamepad Action Bar")
             return sub
         end,
         RegisterInitializer = function(root, action)
             assert(root == category and registered == "checkbox" and not openPage)
-            openPage = action
+            if not openCore then openCore = action else openPage = action end
         end,
         OpenToCategory = navigate,
         RegisterProxySetting = function(page, id, kind, label, default, read, write)
+            if page == core then
+                assert(id == name .. "_CursorSize" and kind == "number" and default == 100)
+                assert(label == "Smart Navigation Cursor Size")
+                readSize, writeSize = read, write
+                return slider
+            end
             if page == sub and id == name .. "_CenterSingleClassAction" then
                 assert(label == "Center Single Class Button" and kind == "boolean" and default == true)
                 readCenter, writeCenter = read, write
@@ -127,7 +147,15 @@ local function simulate(saved, probe, class, benchmark)
     }, guard)
     local reads = 0
     local mock = dofile(".tools/bar.lua")(frame, guard, benchmark)
+    local scale, writes = 1.25, 0
+    local nav = setmetatable({Pointer = {Icon = setmetatable({
+        IsForbidden = function() return false end,
+        GetScale = function() return scale end,
+        SetScale = function(_, v) assert(not mock.combat()) scale, writes = v, writes + 1 end,
+    }, guard)}}, guard)
     local env = {
+        SmartNavigation = nav,
+        MinimalSliderWithSteppersMixin = {Label = {Right = "right"}},
         type = type, Settings = settings, pcall = pcall,
         UnitClassBase = function(unit) assert(unit == "player") return class or "DRUID" end,
         OPEN = "Open",
@@ -138,7 +166,7 @@ local function simulate(saved, probe, class, benchmark)
         end,
         CreateSecureDelegate = function(fn) return fn end,
         CreateSettingsButtonInitializer = function(title, label, action)
-            assert(title == "Gamepad Action Bar" and label == "Open")
+            assert((title == "Gamepad Action Bar" or title == "Core Enhancements") and label == "Open")
             return action
         end,
         C_SettingsUtil = {OpenSettingsPanel = navigate},
@@ -175,6 +203,7 @@ local function simulate(saved, probe, class, benchmark)
     if saved and saved.hideLeftClassAction ~= nil then hidden = saved.hideLeftClassAction end
     if saved and saved.hideRightClassAction ~= nil then rightHidden = saved.hideRightClassAction end
     local centeredByDefault = not saved or saved.centerSingleClassAction ~= false
+    local initialSize = saved and saved.cursorSize == 51 and 51 or 100
     env[key] = saved
     callback(frame, event, name)
     assert(not event and registered and reads == 1 and ns.version == version)
@@ -259,7 +288,46 @@ local function simulate(saved, probe, class, benchmark)
     if benchmark then
         return dofile(".tools/benchmark.lua")(mock, set, writeClean, writeHide, writeQuiet, get)
     end
+    assert(readSize() == initialSize and scale == (expected and 1.25 * initialSize / 100 or 1.25))
+    local initialWrites = writes
+    writeSize(39)
+    writeSize(101)
+    writeSize(51.5)
+    writeSize("50")
+    writeSize(initialSize)
+    assert(writes == initialWrites and readSize() == initialSize)
+    set(true)
+    writeSize(51)
+    assert(scale == 1.25 * 51 / 100)
+    set(false)
+    assert(scale == 1.25)
+    writeSize(40)
+    assert(scale == 1.25)
+    set(true)
+    assert(scale == .5)
+    mock.lock(true)
+    writeSize(60)
+    writeSize(80)
+    assert(event == "PLAYER_REGEN_ENABLED" and scale == .5)
+    mock.lock(false)
+    callback(frame, event)
+    assert(not event and scale == 1)
+    writeSize(100)
+    assert(scale == 1.25)
+    env.SmartNavigation = false
+    writeSize(40)
+    callback(frame, event, "Other")
+    assert(event == "ADDON_LOADED")
+    env.SmartNavigation = nav
+    callback(frame, event, "Blizzard_GamepadSmartNavigation")
+    assert(not event and scale == .5)
+    scale = 1.1
+    writeSize(100)
+    assert(scale == 1.1)
+    set(expected)
     assert(opens == 0)
+    openCore()
+    assert(coreOpens == 1 and opens == 0)
     openPage()
     assert(opens == 1)
     env.InCombatLockdown = function() return true end
@@ -496,6 +564,9 @@ if arg and arg[1] == "--benchmark" then
     return
 end
 simulate()
+simulate({cursorSize = 51})
+simulate({enabled = false, cursorSize = 51})
+simulate({cursorSize = -2})
 simulate(nil, nil, "WARRIOR")
 simulate(nil, nil, "HUNTER")
 simulate(nil, nil, "WARLOCK")
@@ -523,4 +594,4 @@ reject("SetOverrideBinding", function(env, frame)
     env.SetOverrideBinding(frame, true, "PAD1", "JUMP")
 end)
 reject("EnableKeyboard", function(_, frame) frame:EnableKeyboard(true) end)
-print("Passed class layouts, migration, 64 saved combinations, combat, popup, cleanup, redraw and input guards")
+print("Passed cursor size, class layouts, migration, 64 saved combinations, combat, popup, cleanup, redraw and input guards")

@@ -2,6 +2,45 @@ local name, ns = ...
 ns.version = C_AddOns.GetAddOnMetadata(name, "Version")
 
 local loader = CreateFrame("Frame")
+-- Smart Navigation owns selection, anchors and animations. Only scale its
+-- artwork child. Wait for the native module or combat end only when needed.
+local cursor, original, applied, waiting
+local function resizeCursor(_, event, addon)
+    if event == "ADDON_LOADED" and addon ~= "Blizzard_GamepadSmartNavigation" then return end
+    if waiting then
+        loader:UnregisterEvent(waiting)
+        waiting = nil
+    end
+    local db = MelotechGamepadEnhancedDB
+    local percent = db.enabled and db.cursorSize or 100
+    if percent == 100 and not cursor then return end
+    if InCombatLockdown() then
+        waiting = "PLAYER_REGEN_ENABLED"
+    else
+        local pointer = SmartNavigation and SmartNavigation.Pointer
+        local icon = pointer and pointer.Icon
+        if cursor and (cursor ~= icon or percent == 100) then
+            if not cursor:IsForbidden() and cursor:GetScale() == applied then
+                cursor:SetScale(original)
+            end
+            cursor, original, applied = nil, nil, nil
+        end
+        if percent == 100 then return end
+        if icon then
+            if icon:IsForbidden() then return end
+            local scale = icon:GetScale()
+            if cursor ~= icon or scale ~= applied then
+                cursor, original = icon, scale
+            end
+            icon:SetScale(original * percent / 100)
+            applied = icon:GetScale()
+            return
+        end
+        if event ~= "ADDON_LOADED" then waiting = "ADDON_LOADED" end
+    end
+    if waiting then loader:RegisterEvent(waiting) end
+end
+
 loader:RegisterEvent("ADDON_LOADED")
 loader:SetScript("OnEvent", function(self, _, loaded)
     if loaded ~= name then return end
@@ -11,6 +50,11 @@ loader:SetScript("OnEvent", function(self, _, loaded)
         MelotechGamepadEnhancedDB = {}
     end
     local db = MelotechGamepadEnhancedDB
+    self:SetScript("OnEvent", resizeCursor)
+    local function validSize(value)
+        return type(value) == "number" and value >= 40 and value <= 100 and value % 1 == 0
+    end
+    if not validSize(db.cursorSize) then db.cursorSize = 100 end
     if type(db.enabled) ~= "boolean" then db.enabled = true end
 
     if type(db.cleanActionBars) ~= "boolean" then db.cleanActionBars = true end
@@ -35,6 +79,7 @@ loader:SetScript("OnEvent", function(self, _, loaded)
     local function setEnabled(value)
         if type(value) ~= "boolean" or value == db.enabled then return end
         db.enabled = value
+        resizeCursor()
         apply()
     end
 
@@ -42,20 +87,38 @@ loader:SetScript("OnEvent", function(self, _, loaded)
     local enabled = Settings.RegisterProxySetting(category, name .. "_Enabled",
         Settings.VarType.Boolean, "Enabled", true, ns.IsEnabled, setEnabled)
     Settings.CreateCheckbox(category, enabled)
-    local title = "Gamepad Action Bar"
-    local page = Settings.RegisterVerticalLayoutSubcategory(category, title)
     local button = CreateSecureDelegate and CreateSecureDelegate(CreateSettingsButtonInitializer)
         or CreateSettingsButtonInitializer
-    local function openPage()
-        if InCombatLockdown() then return end
-        if C_SettingsUtil and C_SettingsUtil.OpenSettingsPanel and securecallfunction then
-            securecallfunction(C_SettingsUtil.OpenSettingsPanel, page:GetID())
-        else
-            Settings.OpenToCategory(page:GetID())
+    local function section(title)
+        local page = Settings.RegisterVerticalLayoutSubcategory(category, title)
+        local function openPage()
+            if InCombatLockdown() then return end
+            if C_SettingsUtil and C_SettingsUtil.OpenSettingsPanel and securecallfunction then
+                securecallfunction(C_SettingsUtil.OpenSettingsPanel, page:GetID())
+            else
+                Settings.OpenToCategory(page:GetID())
+            end
         end
+        Settings.RegisterInitializer(category, button(title, OPEN or "Open", openPage, nil, false))
+        return page
     end
-    Settings.RegisterInitializer(category, button(title, OPEN or "Open", openPage, nil, false))
 
+    local core = section("Core Enhancements")
+    local size = Settings.RegisterProxySetting(core, name .. "_CursorSize",
+        Settings.VarType.Number, "Smart Navigation Cursor Size", 100,
+        function() return db.cursorSize end,
+        function(value)
+            if not validSize(value) or value == db.cursorSize then return end
+            db.cursorSize = value
+            resizeCursor()
+        end)
+    local options = Settings.CreateSliderOptions(40, 100, 1)
+    options:SetLabelFormatter(MinimalSliderWithSteppersMixin.Label.Right, function(value)
+        return value .. "%"
+    end)
+    Settings.CreateSlider(core, size, options, "Resize the yellow arrow that marks the selected gamepad control. 100% is the original size.")
+
+    local page = section("Gamepad Action Bar")
     local clean = Settings.RegisterProxySetting(page, name .. "_CleanActionBars",
         Settings.VarType.Boolean, "Clean Action Bars", true,
         function() return db.cleanActionBars end,
@@ -97,5 +160,6 @@ loader:SetScript("OnEvent", function(self, _, loaded)
         end)
     Settings.CreateCheckbox(page, center, "With Clean Action Bars on, center a lone class action button. Two buttons stay on their original sides.")
     Settings.RegisterAddOnCategory(category)
+    resizeCursor()
     apply()
 end)
